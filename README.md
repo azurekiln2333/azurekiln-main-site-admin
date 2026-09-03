@@ -1,0 +1,69 @@
+# AzureKiln Admin
+
+AzureKilnSite 站点内容管理后台：Node.js + Express 提供 REST API，Vue 3（CDN 版）管理面板，MySQL / 内存双存储。
+主站首页（azurekiln-main-site）通过本服务的 `/api/content` 拉取可编辑内容，管理员使用 AzureKiln OAuth2 的管理员账号登录。
+
+## 可管理的内容
+
+| Section | 对应首页区块 | 数据结构 |
+| --- | --- | --- |
+| `header_nav` | 顶部导航（首页/导航标签、博客/论坛等外链） | `[{ label, type: home\|nav\|link, href }]` |
+| `services` | 核心服务三卡片 | `[{ icon, title, desc, href }]` |
+| `socials` | 社交媒体矩阵 | `[{ icon, label, href }]` |
+| `softwares` | 我的应用软件 | `[{ icon, title, theme, href }]` |
+| `tech_supports` | 技术驱动 | `[{ icon, title, subtitle, href }]` |
+| `about_paragraphs` | 首页「关于本站」段落 | `[string]` |
+
+`icon` 统一使用 [Material Symbols](https://fonts.google.com/icons) 字符名（如 `article`、`forum`、`cloud_download`）。
+
+## 快速开始
+
+```bash
+npm install
+copy .env.example .env   # 修改数据库与 SSO 地址
+npm run init-db          # MySQL 模式：建表并写入默认内容
+npm start
+```
+
+无 MySQL 的演示模式：
+
+```bash
+# PowerShell
+$env:DB_DRIVER="memory"; npm start
+```
+
+打开 `http://localhost:3147`，使用 AzureKiln OAuth2 的**管理员**账号登录后即可编辑。
+
+## 管理员鉴权
+
+后台不单独存储账号：浏览器携带 AzureKiln OAuth2（默认 `http://localhost:3146`，生产为 SSO 域名）的会话 Cookie
+访问本服务时，后端将其转发给 SSO 的 `GET /api/me` 校验，且要求 `role === admin`。
+生产部署时请将 `SSO_BASE_URL` 配置为 SSO 服务的公网地址。
+
+## API
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/health` | 公开 | 健康检查 |
+| `GET` | `/api/config` | 公开 | 返回 SSO 地址等前端配置 |
+| `GET` | `/api/content` | 公开 | 全部内容（主站消费） |
+| `GET` | `/api/admin/me` | 管理员 | 当前登录的管理员信息 |
+| `PUT` | `/api/admin/content/:key` | 管理员 | 更新单个 section，body：`{ "value": ... }` |
+
+内容写入经过结构校验（字段、类型、数量上限），非法数据返回 400。
+
+## 主站集成
+
+主站 `content_data.php` 以 5 分钟缓存轮询本服务 `/api/content`：
+
+- 服务可用：首页导航、卡片与「关于本站」段落按后台内容渲染；
+- 服务不可达：回退到内置默认值，页面不会报错。
+
+因此**先启动本服务再部署主站**，或直接使用默认值上线后再接入。
+
+## 生产部署建议
+
+- 以 `DB_DRIVER=mysql` 运行，数据库 `azurekiln_admin`；
+- 配置反向代理（如 nginx）将 `admin.azurekiln.cn` 指向本服务，并启用 HTTPS；
+- `SSO_BASE_URL=https://<你的SSO域名>`；
+- 主站 `content_data.php` 中的 `CONTENT_API_BASE` 改为本服务公网地址。
