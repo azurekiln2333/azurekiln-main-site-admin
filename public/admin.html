@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AzureKilnSite 内容管理</title>
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap"
+        rel="stylesheet" />
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/vue@3.4.21/dist/vue.global.prod.js"></script>
+    <script>
+        tailwind.config = {
+            theme: { extend: { colors: { primary: '#005ab7', 'on-primary': '#ffffff', secondary: '#515f74' } } }
+        };
+    </script>
+    <style>
+        .material-symbols-outlined { font-variation-settings: 'FILL' 0, 'wght' 300, 'GRAD' 0, 'opsz' 24; }
+        [v-cloak] { display: none; }
+    </style>
+</head>
+
+<body class="bg-[#f7f9fb] min-h-screen text-slate-900">
+    <div id="app" v-cloak>
+        <!-- 顶栏 -->
+        <header class="sticky top-0 z-40 bg-[#f7f9fb]/90 backdrop-blur border-b border-slate-200">
+            <div class="max-w-5xl mx-auto px-6 py-4 flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                    <span class="text-xl font-black tracking-tight text-primary">AzureKilnSite</span>
+                    <span class="text-xs font-bold text-secondary bg-primary/10 rounded-full px-3 py-1">内容管理</span>
+                </div>
+                <div class="flex items-center gap-3 text-sm" v-if="me">
+                    <img v-if="me.avatar" :src="me.avatar" class="w-8 h-8 rounded-full object-cover" alt="" />
+                    <div v-else
+                        class="w-8 h-8 rounded-full bg-primary/10 text-primary font-bold flex items-center justify-center">
+                        {{ (me.name || me.username || '?').charAt(0) }}</div>
+                    <span class="font-bold">{{ me.name || me.username }}</span>
+                    <span v-if="me.isAdmin" class="text-[10px] font-bold text-primary bg-primary/10 rounded-full px-2 py-0.5">管理员</span>
+                </div>
+            </div>
+        </header>
+
+        <main class="max-w-5xl mx-auto px-6 py-10">
+            <!-- 未登录 / 非管理员 -->
+            <div v-if="gate" class="max-w-md mx-auto bg-white border border-slate-200 rounded-3xl p-10 text-center mt-16">
+                <span class="material-symbols-outlined text-5xl text-primary block mb-4">lock</span>
+                <h1 class="text-xl font-bold mb-2">{{ gateTitle }}</h1>
+                <p class="text-secondary text-sm mb-6 leading-relaxed">{{ gateText }}</p>
+                <a :href="loginUrl"
+                    class="inline-block px-8 py-3 bg-primary text-white rounded-xl font-bold hover:opacity-90 transition-opacity">前往登录</a>
+                <p class="text-xs text-secondary mt-4">登录后回到本页刷新即可</p>
+            </div>
+
+            <!-- 编辑器 -->
+            <template v-else-if="loaded">
+                <div class="flex items-end justify-between mb-8">
+                    <div>
+                        <h1 class="text-2xl font-extrabold tracking-tight">站点内容</h1>
+                        <p class="text-secondary text-sm mt-1">修改保存后，主站首页约 5 分钟内更新（内容接口带缓存）。</p>
+                    </div>
+                </div>
+
+                <!-- 区块切换 -->
+                <div class="flex flex-wrap gap-2 mb-8">
+                    <button v-for="(def, key) in defs" :key="key" @click="active = key"
+                        class="px-4 py-2 rounded-full text-sm font-bold transition-colors"
+                        :class="active === key ? 'bg-primary text-white' : 'bg-white border border-slate-200 hover:border-primary/40'">
+                        {{ def.title }}
+                    </button>
+                </div>
+
+                <!-- 通用数组编辑器 -->
+                <section v-if="!defs[active].paragraphs" class="bg-white border border-slate-200 rounded-3xl p-8">
+                    <div v-for="(item, index) in model[active]" :key="index"
+                        class="border border-slate-200 rounded-2xl p-5 mb-4 bg-[#fafbfc]">
+                        <div class="flex items-center justify-between mb-4">
+                            <span class="text-xs font-bold text-secondary">条目 {{ index + 1 }}</span>
+                            <div class="flex items-center gap-1">
+                                <button @click="move(active, index, -1)" :disabled="index === 0"
+                                    class="w-8 h-8 rounded-lg hover:bg-slate-200 disabled:opacity-30"
+                                    title="上移">↑</button>
+                                <button @click="move(active, index, 1)" :disabled="index === model[active].length - 1"
+                                    class="w-8 h-8 rounded-lg hover:bg-slate-200 disabled:opacity-30"
+                                    title="下移">↓</button>
+                                <button @click="removeItem(active, index)"
+                                    class="w-8 h-8 rounded-lg hover:bg-red-50 text-red-500" title="删除">✕</button>
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <label v-for="field in defs[active].fields" :key="field.key"
+                                :class="field.full ? 'md:col-span-2' : ''" class="block">
+                                <span class="text-xs font-bold text-secondary block mb-1.5">{{ field.label }}</span>
+                                <select v-if="field.type === 'select'" v-model="item[field.key]"
+                                    class="w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm bg-white focus:border-primary focus:outline-none">
+                                    <option v-for="opt in field.options" :key="opt.v" :value="opt.v">{{ opt.t }}</option>
+                                </select>
+                                <input v-else v-model="item[field.key]" :placeholder="field.placeholder || ''"
+                                    class="w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm focus:border-primary focus:outline-none" />
+                            </label>
+                        </div>
+                    </div>
+                    <button @click="addItem(active)"
+                        class="w-full py-3 border-2 border-dashed border-slate-300 rounded-2xl text-secondary text-sm font-bold hover:border-primary hover:text-primary transition-colors">
+                        + 添加条目
+                    </button>
+                    <p v-if="active === 'header_nav'" class="text-xs text-secondary mt-4 leading-relaxed">
+                        类型说明：「页内-首页 / 导航」为主站首页的两个标签页（名称可改）；「链接」用于博客、论坛等外跳入口。
+                        图标名称请使用 Material Symbols 字符名（如 article、forum、cloud_download）。
+                    </p>
+                </section>
+
+                <!-- 段落编辑器 -->
+                <section v-else class="bg-white border border-slate-200 rounded-3xl p-8">
+                    <div v-for="(paragraph, index) in model[active]" :key="index" class="mb-5">
+                        <div class="flex items-center justify-between mb-1.5">
+                            <span class="text-xs font-bold text-secondary">段落 {{ index + 1 }}</span>
+                            <div class="flex items-center gap-1">
+                                <button @click="move(active, index, -1)" :disabled="index === 0"
+                                    class="w-8 h-8 rounded-lg hover:bg-slate-200 disabled:opacity-30">↑</button>
+                                <button @click="move(active, index, 1)" :disabled="index === model[active].length - 1"
+                                    class="w-8 h-8 rounded-lg hover:bg-slate-200 disabled:opacity-30">↓</button>
+                                <button @click="removeItem(active, index)"
+                                    class="w-8 h-8 rounded-lg hover:bg-red-50 text-red-500">✕</button>
+                            </div>
+                        </div>
+                        <textarea v-model="model[active][index]" rows="5"
+                            class="w-full border border-slate-300 rounded-2xl px-4 py-3 text-sm leading-relaxed focus:border-primary focus:outline-none"></textarea>
+                    </div>
+                    <button @click="addParagraph(active)"
+                        class="w-full py-3 border-2 border-dashed border-slate-300 rounded-2xl text-secondary text-sm font-bold hover:border-primary hover:text-primary transition-colors">
+                        + 添加段落
+                    </button>
+                </section>
+
+                <!-- 保存 -->
+                <div class="sticky bottom-6 mt-8 flex items-center justify-between bg-white border border-slate-200 rounded-2xl px-6 py-4 shadow-lg">
+                    <span class="text-sm" :class="message.ok ? 'text-green-600' : 'text-red-500'">{{ message.text }}</span>
+                    <button @click="save" :disabled="saving"
+                        class="px-8 py-3 bg-primary text-white rounded-xl font-bold hover:opacity-90 disabled:opacity-50 transition-opacity">
+                        {{ saving ? '保存中…' : '保存「' + defs[active].title + '」' }}
+                    </button>
+                </div>
+            </template>
+
+            <p v-else class="text-center text-secondary text-sm py-20">加载中…</p>
+        </main>
+    </div>
+
+    <script>
+        const { createApp } = Vue;
+
+        createApp({
+            data() {
+                return {
+                    defs: {
+                        header_nav: {
+                            title: '顶部导航',
+                            fields: [
+                                { key: 'label', label: '显示名称' },
+                                {
+                                    key: 'type', label: '类型', type: 'select', options: [
+                                        { v: 'home', t: '页内 - 首页标签' },
+                                        { v: 'nav', t: '页内 - 导航标签' },
+                                        { v: 'link', t: '链接（站内/外跳）' }
+                                    ]
+                                },
+                                { key: 'href', label: '链接地址（类型为链接时必填）', full: true, placeholder: '/blog' }
+                            ]
+                        },
+                        services: {
+                            title: '核心服务',
+                            fields: [
+                                { key: 'icon', label: '图标 (Material Symbols)' },
+                                { key: 'title', label: '标题' },
+                                { key: 'desc', label: '描述', full: true },
+                                { key: 'href', label: '链接' }
+                            ]
+                        },
+                        socials: {
+                            title: '社交媒体',
+                            fields: [
+                                { key: 'icon', label: '图标 (Material Symbols)' },
+                                { key: 'label', label: '名称' },
+                                { key: 'href', label: '链接' }
+                            ]
+                        },
+                        softwares: {
+                            title: '我的应用软件',
+                            fields: [
+                                { key: 'icon', label: '图标 (Material Symbols)' },
+                                { key: 'title', label: '名称' },
+                                {
+                                    key: 'theme', label: '卡片配色', type: 'select', options: [
+                                        { v: 'primary', t: '主色' },
+                                        { v: 'inverse-surface', t: '深色' }
+                                    ]
+                                },
+                                { key: 'href', label: '链接' }
+                            ]
+                        },
+                        tech_supports: {
+                            title: '技术驱动',
+                            fields: [
+                                { key: 'icon', label: '图标 (Material Symbols)' },
+                                { key: 'title', label: '名称' },
+                                { key: 'subtitle', label: '副标题' },
+                                { key: 'href', label: '链接' }
+                            ]
+                        },
+                        about_paragraphs: { title: '关于本站', paragraphs: true }
+                    },
+                    active: 'header_nav',
+                    model: {},
+                    me: null,
+                    gate: false,
+                    gateTitle: '',
+                    gateText: '',
+                    loginUrl: '/oauth2/authorize',
+                    loaded: false,
+                    saving: false,
+                    message: { ok: true, text: '' }
+                };
+            },
+            async mounted() {
+                try {
+                    const meResp = await fetch('/api/admin/me', { credentials: 'include' });
+                    if (meResp.ok) {
+                        this.me = (await meResp.json()).user;
+                    } else {
+                        const cfg = await (await fetch('/api/config')).json();
+                        const sso = (cfg.ssoBaseUrl || '').replace(/\/+$/, '');
+                        this.loginUrl = sso + '/oauth2/authorize';
+                        if (meResp.status === 403) {
+                            this.gateTitle = '需要管理员权限';
+                            this.gateText = '当前账号不是管理员，请使用管理员账号登录后重试。';
+                        } else {
+                            this.gateTitle = '请先登录';
+                            this.gateText = '使用你的 AzureKiln 账号登录后即可管理站点内容。';
+                        }
+                        this.gate = true;
+                        return;
+                    }
+                    const data = await (await fetch('/api/content')).json();
+                    this.model = JSON.parse(JSON.stringify(data.sections));
+                    this.loaded = true;
+                } catch (error) {
+                    this.message = { ok: false, text: '加载失败：' + error.message };
+                    this.loaded = true;
+                }
+            },
+            methods: {
+                addItem(key) {
+                    const blank = {};
+                    for (const field of this.defs[key].fields) {
+                        blank[field.key] = field.type === 'select' ? field.options[0].v : '';
+                    }
+                    this.model[key].push(blank);
+                },
+                addParagraph(key) {
+                    this.model[key].push('');
+                },
+                removeItem(key, index) {
+                    this.model[key].splice(index, 1);
+                },
+                move(key, index, delta) {
+                    const target = index + delta;
+                    const list = this.model[key];
+                    if (target < 0 || target >= list.length) return;
+                    [list[index], list[target]] = [list[target], list[index]];
+                },
+                async save() {
+                    this.saving = true;
+                    this.message = { ok: true, text: '' };
+                    try {
+                        const resp = await fetch('/api/admin/content/' + this.active, {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json' },
+                            credentials: 'include',
+                            body: JSON.stringify({ value: this.model[this.active] })
+                        });
+                        const data = await resp.json().catch(() => ({}));
+                        if (!resp.ok) {
+                            throw new Error(data.error_description || ('HTTP ' + resp.status));
+                        }
+                        this.message = { ok: true, text: '已保存 ✓' };
+                    } catch (error) {
+                        this.message = { ok: false, text: '保存失败：' + error.message };
+                    } finally {
+                        this.saving = false;
+                        setTimeout(() => { this.message = { ok: true, text: '' }; }, 4000);
+                    }
+                }
+            }
+        }).mount('#app');
+    </script>
+</body>
+
+</html>
