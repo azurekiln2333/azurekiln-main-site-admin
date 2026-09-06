@@ -207,6 +207,22 @@
                                 { key: 'href', label: '链接' }
                             ]
                         },
+                        site_notice: {
+                            title: '公告栏',
+                            fields: [
+                                { key: 'text', label: '公告内容', full: true },
+                                { key: 'href', label: '链接（可选，/ 或 https:// 开头）', full: true, placeholder: '/blog' }
+                            ]
+                        },
+                        friends: {
+                            title: '友情链接',
+                            fields: [
+                                { key: 'name', label: '站点名称' },
+                                { key: 'href', label: '链接' },
+                                { key: 'desc', label: '描述（可选）' },
+                                { key: 'avatar', label: '头像图标 URL（可选）' }
+                            ]
+                        },
                         about_paragraphs: { title: '关于本站', paragraphs: true }
                     },
                     active: 'header_nav',

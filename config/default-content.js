@@ -3,6 +3,7 @@
  * 主站 render.js 与 content_data.php 的兜底值、数据库种子、后台初始表单共用这一份，
  * 修改时注意与主站展示保持一致。
  */
+// site_notice：首页顶部公告（空数组即不显示）；friends：友情链接
 module.exports = {
   header_nav: [
     { label: '首页', type: 'home', href: '' },
@@ -32,6 +33,13 @@ module.exports = {
     { icon: 'storage', title: '阿里云', subtitle: 'Aliyun Computing', href: '/aliyun' },
     { icon: 'storage', title: '腾讯云EdgeOne', subtitle: 'Tencent Cloud', href: '/edgeone' },
     { icon: 'storage', title: 'Hi168', subtitle: 'Tencent Cloud', href: '/edgeone' }
+  ],
+  site_notice: [
+    { text: '欢迎来到 AzureKilnSite！首页已支持后台可视化编辑，博客与论坛持续更新中。', href: '' }
+  ],
+  friends: [
+    { name: 'AzureKilnBlog', desc: '站长的技术博客', href: 'https://blog.azurekiln.cn', avatar: '' },
+    { name: 'AzureKiln Forum', desc: '官方社区论坛', href: 'https://bbs.azurekiln.cn', avatar: '' }
   ],
   about_paragraphs: [
     '欢迎来到 AzureKilnSite，这里是站长"天青窑"的个人数字门户。本站以"数字雅典娜（Digital Atheneum）"为建站理念——希望在这片互联网的一隅，建造一座属于个人、也向所有人开放的数字图书馆与思想工坊。它不是一块冷冰冰的路牌，而是我多年学习、折腾与创作的沉淀之所：每一篇文章、每一次讨论、每一份资源，都是这座"窑火"中烧制出的器物。',

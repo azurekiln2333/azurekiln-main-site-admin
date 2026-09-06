@@ -90,6 +90,29 @@ function validateSection(sectionKey, value) {
       return validateArraySection(value, ['icon', 'title', 'subtitle', 'href']);
     case 'about_paragraphs':
       return validateAboutParagraphs(value);
+    case 'site_notice': {
+      if (!Array.isArray(value) || value.length > 5) {
+        return '必须是不超过 5 条的数组（空数组表示不显示公告）';
+      }
+      for (const item of value) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          return '条目必须是对象';
+        }
+        if (typeof item.text !== 'string' || !item.text.trim()) {
+          return '缺少公告文本 text';
+        }
+        if (item.text.length > 300) {
+          return '公告文本超过 300 字';
+        }
+        if (item.href !== undefined && item.href !== '' &&
+            (typeof item.href !== 'string' || !(/^(https?:\/\/|\/)/.test(item.href)))) {
+          return 'href 必须以 / 或 http(s):// 开头';
+        }
+      }
+      return null;
+    }
+    case 'friends':
+      return validateArraySection(value, ['name', 'href'], ['desc', 'avatar']);
     default:
       return '未知的 section';
   }
