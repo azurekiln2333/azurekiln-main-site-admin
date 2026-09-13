@@ -12,11 +12,6 @@ module.exports = {
     { label: '论坛', type: 'link', href: '/forum' },
     { label: '资源共享云', type: 'link', href: '/alist' }
   ],
-  services: [
-    { icon: 'article', title: '博客', desc: '沉淀技术思考，记录开发点滴与生活见闻。', href: '/blog' },
-    { icon: 'forum', title: '论坛', desc: '技术交流，共话未来，连接每一位极客。', href: '/forum' },
-    { icon: 'cloud_download', title: '资源共享云', desc: '高效便捷的资源云存储，一键同步你的数字世界。', href: '/cloud' }
-  ],
   socials: [
     { icon: 'video_library', label: 'B站', href: '/my_bili' },
     { icon: 'share', label: '微博', href: '/my_wb' },

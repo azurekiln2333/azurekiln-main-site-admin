@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const crypto = require('crypto');
 const { initDatabase } = require('./db/init');
 const Content = require('./models/Content');
 const DEFAULT_CONTENT = require('./config/default-content');
@@ -14,6 +15,30 @@ app.use(express.json({ limit: '256kb' }));
 app.use(cors({
   origin: true,
   credentials: true
+}));
+
+const ADMIN_CLIENT_ID = process.env.ADMIN_CLIENT_ID || 'azurekiln-admin';
+const ADMIN_CLIENT_SECRET = process.env.ADMIN_CLIENT_SECRET || '';
+const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || 'http://localhost:' + PORT).replace(/\/+$/, '');
+
+app.set('trust proxy', 1);
+
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+if (!process.env.SESSION_SECRET) {
+  console.warn('[session] SESSION_SECRET not set in env, using a random one. Sessions will be lost on restart.');
+}
+
+app.use(require('express-session')({
+  name: 'admin.sid',
+  secret: SESSION_SECRET,
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    secure: String(process.env.COOKIE_SECURE || '').toLowerCase() === 'true',
+    httpOnly: true,
+    sameSite: 'lax',
+    maxAge: 24 * 60 * 60 * 1000
+  }
 }));
 
 let content;
@@ -80,8 +105,6 @@ function validateSection(sectionKey, value) {
         if (typeof item.href !== 'string') return 'href 必须是字符串';
       }
       return null;
-    case 'services':
-      return validateArraySection(value, ['icon', 'title', 'desc', 'href']);
     case 'socials':
       return validateArraySection(value, ['icon', 'label', 'href']);
     case 'softwares':
@@ -142,6 +165,52 @@ app.get('/api/admin/me', requireAdmin, (req, res) => {
   res.json({ user: { id, username, email, name, avatar, role, isAdmin } });
 });
 
+app.post('/api/admin/logout', (req, res) => {
+  req.session.destroy(() => {
+    res.json({ ok: true });
+  });
+});
+
+app.get('/api/admin/debug', async (req, res) => {
+  // Force session creation to test if express-session is working
+  if (req.session) {
+    req.session.testVisit = (req.session.testVisit || 0) + 1;
+  }
+
+  const info = {
+    version: '20260909-session-top',
+    hasSession: Boolean(req.session),
+    sessionId: req.session ? req.session.id : null,
+    testVisit: req.session ? req.session.testVisit : null,
+    hasAccessToken: Boolean(req.session && req.session.accessToken),
+    accessTokenPrefix: req.session && req.session.accessToken ? req.session.accessToken.slice(0, 20) + '...' : null,
+    cookies: Object.keys(req.cookies || {}),
+    config: {
+      SSO_BASE_URL,
+      PUBLIC_BASE_URL,
+      ADMIN_CLIENT_ID,
+      hasClientSecret: Boolean(ADMIN_CLIENT_SECRET),
+      trustProxy: app.get('trust proxy'),
+      protocol: req.protocol,
+      secure: req.secure
+    }
+  };
+
+  if (info.hasAccessToken) {
+    try {
+      const resp = await fetch(`${SSO_BASE_URL}/oauth2/userinfo`, {
+        headers: { Authorization: `Bearer ${req.session.accessToken}` }
+      });
+      info.userinfoStatus = resp.status;
+      info.userinfoBody = await resp.json().catch(() => null);
+    } catch (e) {
+      info.userinfoError = e.message;
+    }
+  }
+
+  res.json(info);
+});
+
 // 管理端：更新一个 section
 app.put('/api/admin/content/:key', requireAdmin, async (req, res, next) => {
   try {
@@ -157,6 +226,83 @@ app.put('/api/admin/content/:key', requireAdmin, async (req, res, next) => {
     const updatedBy = req.ssoUser.email || req.ssoUser.username || '';
     await content.upsert(sectionKey, value, updatedBy);
     res.json({ ok: true, section: sectionKey });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const oauthStates = new Map();
+
+app.get('/oauth/login', (req, res) => {
+  const state = crypto.randomBytes(24).toString('hex');
+  oauthStates.set(state, Date.now());
+  for (const [key, ts] of oauthStates) {
+    if (Date.now() - ts > 10 * 60 * 1000) oauthStates.delete(key);
+  }
+  const callbackUrl = `${PUBLIC_BASE_URL}/oauth/callback`;
+  const params = new URLSearchParams({
+    client_id: ADMIN_CLIENT_ID,
+    redirect_uri: callbackUrl,
+    scope: 'openid profile',
+    state,
+    response_type: 'code'
+  });
+  res.redirect(`${SSO_BASE_URL}/oauth2/authorize?${params}`);
+});
+
+app.get('/oauth/callback', async (req, res, next) => {
+  try {
+    const state = String(req.query.state || '');
+    const code = String(req.query.code || '');
+    const errParam = String(req.query.error || '');
+
+    if (errParam) {
+      console.error('[OAuth callback] SSO returned error:', errParam, req.query.error_description);
+      return res.redirect(`/?error=${encodeURIComponent(errParam)}`);
+    }
+
+    if (!state || !oauthStates.has(state)) {
+      console.error('[OAuth callback] Invalid state:', state);
+      return res.redirect('/?error=invalid_state');
+    }
+    if (!code) {
+      console.error('[OAuth callback] Missing code');
+      return res.redirect('/?error=missing_code');
+    }
+    oauthStates.delete(state);
+
+    const callbackUrl = `${PUBLIC_BASE_URL}/oauth/callback`;
+    console.log('[OAuth callback] Exchanging code, redirect_uri:', callbackUrl, 'client_id:', ADMIN_CLIENT_ID);
+
+    const tokenResp = await fetch(`${SSO_BASE_URL}/oauth2/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: callbackUrl,
+        client_id: ADMIN_CLIENT_ID,
+        client_secret: ADMIN_CLIENT_SECRET
+      })
+    });
+
+    if (!tokenResp.ok) {
+      const errText = await tokenResp.text().catch(() => '');
+      console.error('[OAuth callback] Token exchange failed:', tokenResp.status, errText);
+      return res.redirect('/?error=token_exchange_failed');
+    }
+
+    const tokens = await tokenResp.json();
+    console.log('[OAuth callback] Token exchange OK, scopes:', tokens.scope);
+
+    req.session.accessToken = tokens.access_token;
+    req.session.save((saveErr) => {
+      if (saveErr) {
+        console.error('[OAuth callback] Session save failed:', saveErr);
+        return res.redirect('/?error=session_save_failed');
+      }
+      res.redirect('/');
+    });
   } catch (error) {
     next(error);
   }

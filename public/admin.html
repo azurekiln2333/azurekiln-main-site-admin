@@ -167,15 +167,6 @@
                                 { key: 'href', label: '链接地址（类型为链接时必填）', full: true, placeholder: '/blog' }
                             ]
                         },
-                        services: {
-                            title: '核心服务',
-                            fields: [
-                                { key: 'icon', label: '图标 (Material Symbols)' },
-                                { key: 'title', label: '标题' },
-                                { key: 'desc', label: '描述', full: true },
-                                { key: 'href', label: '链接' }
-                            ]
-                        },
                         socials: {
                             title: '社交媒体',
                             fields: [
@@ -231,7 +222,7 @@
                     gate: false,
                     gateTitle: '',
                     gateText: '',
-                    loginUrl: '/oauth2/authorize',
+                    loginUrl: '/oauth/login',
                     loaded: false,
                     saving: false,
                     message: { ok: true, text: '' }
@@ -239,21 +230,26 @@
             },
             async mounted() {
                 try {
+                    const urlError = new URLSearchParams(window.location.search).get('error');
+                    if (urlError) {
+                        this.gateTitle = '登录失败';
+                        this.gateText = '错误代码：' + urlError + '。请检查服务端配置后重试。';
+                        this.gate = true;
+                        window.history.replaceState({}, '', '/');
+                        return;
+                    }
+
                     const meResp = await fetch('/api/admin/me', { credentials: 'include' });
                     if (meResp.ok) {
                         this.me = (await meResp.json()).user;
                     } else {
-                        const cfg = await (await fetch('/api/config')).json();
-                        const sso = (cfg.ssoBaseUrl || '').replace(/\/+$/, '');
-                        this.loginUrl = sso + '/oauth2/authorize';
                         if (meResp.status === 403) {
                             this.gateTitle = '需要管理员权限';
                             this.gateText = '当前账号不是管理员，请使用管理员账号登录后重试。';
-                        } else {
-                            this.gateTitle = '请先登录';
-                            this.gateText = '使用你的 AzureKiln 账号登录后即可管理站点内容。';
+                            this.gate = true;
+                            return;
                         }
-                        this.gate = true;
+                        window.location.href = '/oauth/login';
                         return;
                     }
                     const data = await (await fetch('/api/content')).json();
