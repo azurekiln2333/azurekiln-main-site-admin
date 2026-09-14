@@ -6,13 +6,15 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check db/init.js && node --check models/Content.js && node --check services/sso.js && node --check config/default-content.js && node --check scripts/init-db.js",
-    "init-db": "node scripts/init-db.js"
+    "check": "node --check server.js && node --check db/init.js && node --check models/Content.js && node --check services/sso.js && node --check config/default-content.js && node --check scripts/init-db.js && node --check scripts/register-client.js",
+    "init-db": "node scripts/init-db.js",
+    "register-client": "node scripts/register-client.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.21.2",
+    "express-session": "^1.18.0",
     "mysql2": "^3.11.0"
   },
   "engines": {

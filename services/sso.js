@@ -1,49 +1,118 @@
 const SSO_BASE_URL = String(process.env.SSO_BASE_URL || 'http://localhost:3146').replace(/\/+$/, '');
 
 /**
- * 通过 AzureKiln OAuth2 服务的会话 Cookie 鉴权。
- * 浏览器与后台同属 *.azurekiln.cn 站点，SameSite=Lax 的 SSO 会话 Cookie
- * 会随同站请求携带；这里把 Cookie 原样转发给 SSO 的 /api/me 校验。
+ * 调用 SSO /oauth2/userinfo 校验 access token。
+ * 必须区分「令牌失效」与「SSO 不可用」：
+ *   - invalid_token：令牌已过期/被撤销，清掉本地令牌让用户重新登录（安全，只跑一轮）；
+ *   - unavailable ：网络/超时/5xx，属于服务端故障，绝不能当成未登录把用户再踢回登录页，
+ *                   否则 401 -> /oauth/login -> callback -> 401 会形成跳转死循环。
  */
-async function fetchSsoUser(cookieHeader) {
-  if (!cookieHeader) {
-    return null;
+async function fetchUserInfo(accessToken) {
+  if (!accessToken) {
+    return { ok: false, reason: 'invalid_token', detail: 'session 中没有 access token' };
   }
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
-    const resp = await fetch(`${SSO_BASE_URL}/api/me`, {
-      headers: { cookie: cookieHeader },
-      signal: controller.signal
-    });
-    clearTimeout(timer);
-    if (!resp.ok) {
-      return null;
+    let resp;
+    try {
+      resp = await fetch(`${SSO_BASE_URL}/oauth2/userinfo`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timer);
     }
-    const data = await resp.json();
-    return (data && data.user && !data.user.banned) ? data.user : null;
+
+    if (resp.status === 401 || resp.status === 403) {
+      const text = await resp.text().catch(() => '');
+      console.warn('[sso] /oauth2/userinfo 拒绝令牌:', resp.status, text);
+      return { ok: false, reason: 'invalid_token', status: resp.status, detail: text };
+    }
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => '');
+      console.error('[sso] /oauth2/userinfo 异常状态:', resp.status, text);
+      return { ok: false, reason: 'unavailable', status: resp.status, detail: text };
+    }
+
+    const data = await resp.json().catch(() => null);
+    if (!data || !data.sub) {
+      console.error('[sso] /oauth2/userinfo 响应缺少 sub 字段');
+      return { ok: false, reason: 'unavailable', detail: 'userinfo 响应缺少 sub' };
+    }
+    return { ok: true, data };
   } catch (error) {
-    return null; // SSO 不可达时按未登录处理，不阻塞公开接口
+    console.error('[sso] /oauth2/userinfo 请求失败:', error.message);
+    return { ok: false, reason: 'unavailable', detail: error.message };
   }
 }
 
+/**
+ * 解析当前请求的登录态。
+ * @returns {{state:'ok', user:object}|{state:'anonymous'}|{state:'unavailable', detail:string}}
+ */
+async function resolveSsoUser(req) {
+  if (!req.session) {
+    return { state: 'anonymous' };
+  }
+  if (!req.session.accessToken) {
+    return { state: 'anonymous' };
+  }
+
+  const result = await fetchUserInfo(req.session.accessToken);
+  if (!result.ok) {
+    if (result.reason === 'invalid_token') {
+      // 令牌已失效：清掉本地令牌，避免每次请求都拿着死令牌重试
+      delete req.session.accessToken;
+      return { state: 'anonymous' };
+    }
+    return { state: 'unavailable', detail: result.detail || 'SSO 校验失败' };
+  }
+
+  const info = result.data;
+  return {
+    state: 'ok',
+    user: {
+      id: info.sub,
+      username: info.preferred_username || info.username || '',
+      email: info.email || '',
+      name: info.name || '',
+      avatar: info.picture || '',
+      role: info.role || 'user',
+      isAdmin: info.isAdmin === true || String(info.role || '').toLowerCase() === 'admin'
+    }
+  };
+}
+
 function isAdminUser(user) {
-  return Boolean(user && String(user.role || '').toLowerCase() === 'admin' && user.isAdmin !== false);
+  return Boolean(user && user.isAdmin === true);
 }
 
 /** Express 中间件：仅允许 SSO 管理员访问 */
 async function requireAdmin(req, res, next) {
-  const user = await fetchSsoUser(req.headers.cookie || '');
-  if (!user) {
+  const result = await resolveSsoUser(req);
+
+  if (result.state === 'unavailable') {
+    // 502 而不是 401：前端据此展示错误而不是再次跳转登录，从根上切断死循环
+    res.status(502).json({
+      error: 'sso_unavailable',
+      error_description: `无法连接 AzureKiln SSO 校验登录态：${result.detail}`
+    });
+    return;
+  }
+
+  if (result.state === 'anonymous') {
     res.status(401).json({ error: 'unauthorized', error_description: '请先登录 AzureKiln 账号' });
     return;
   }
-  if (!isAdminUser(user)) {
+
+  if (!isAdminUser(result.user)) {
     res.status(403).json({ error: 'forbidden', error_description: '仅管理员可访问' });
     return;
   }
-  req.ssoUser = user;
+
+  req.ssoUser = result.user;
   next();
 }
 
-module.exports = { SSO_BASE_URL, fetchSsoUser, isAdminUser, requireAdmin };
+module.exports = { SSO_BASE_URL, resolveSsoUser, isAdminUser, requireAdmin };

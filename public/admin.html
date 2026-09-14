@@ -46,9 +46,12 @@
                 <span class="material-symbols-outlined text-5xl text-primary block mb-4">lock</span>
                 <h1 class="text-xl font-bold mb-2">{{ gateTitle }}</h1>
                 <p class="text-secondary text-sm mb-6 leading-relaxed">{{ gateText }}</p>
-                <a :href="loginUrl"
+                <a :href="loginUrl" v-if="!loopGuard"
                     class="inline-block px-8 py-3 bg-primary text-white rounded-xl font-bold hover:opacity-90 transition-opacity">前往登录</a>
-                <p class="text-xs text-secondary mt-4">登录后回到本页刷新即可</p>
+                <button v-else @click="retryLogin"
+                    class="inline-block px-8 py-3 bg-primary text-white rounded-xl font-bold hover:opacity-90 transition-opacity">重新尝试登录</button>
+                <p class="text-xs text-secondary mt-4" v-if="!loopGuard">登录后回到本页刷新即可</p>
+                <p class="text-xs text-secondary mt-4" v-else>已自动停止跳转，避免无限循环</p>
             </div>
 
             <!-- 编辑器 -->
@@ -149,6 +152,36 @@
     <script>
         const { createApp } = Vue;
 
+        // 登录跳转防死循环：窗口期内最多自动跳 2 次，超过则停止跳转并提示
+        const LOGIN_GUARD_KEY = 'azurekiln-admin.loginAttempts';
+        const LOGIN_GUARD_WINDOW = 20000;
+        const LOGIN_GUARD_MAX = 2;
+
+        const ERROR_HINTS = {
+            invalid_client_credentials: 'SSO 拒绝客户端认证，请核对 ADMIN_CLIENT_ID / ADMIN_CLIENT_SECRET。',
+            token_exchange_failed: '授权码换取令牌失败，请查看 admin 服务端日志。',
+            invalid_redirect_uri: '回调地址与 SSO 注册值不一致，请核对 PUBLIC_BASE_URL。',
+            insecure_cookie_config: 'COOKIE_SECURE=true 但站点不是 HTTPS，会话 Cookie 被浏览器丢弃，请改为 false 或启用 HTTPS。',
+            invalid_state: 'state 校验失败，可能是服务重启导致，请重试。',
+            missing_code: 'SSO 未返回授权码，请重试。',
+            session_save_failed: '本地会话保存失败，请检查服务端日志。'
+        };
+
+        function readAttempts() {
+            try {
+                const now = Date.now();
+                const raw = sessionStorage.getItem(LOGIN_GUARD_KEY);
+                const list = raw ? JSON.parse(raw) : [];
+                return (Array.isArray(list) ? list : []).filter(ts => now - ts < LOGIN_GUARD_WINDOW);
+            } catch (error) {
+                return [];
+            }
+        }
+
+        function clearAttempts() {
+            try { sessionStorage.removeItem(LOGIN_GUARD_KEY); } catch (error) { /* 忽略隐私模式报错 */ }
+        }
+
         createApp({
             data() {
                 return {
@@ -223,6 +256,7 @@
                     gateTitle: '',
                     gateText: '',
                     loginUrl: '/oauth/login',
+                    loopGuard: false,
                     loaded: false,
                     saving: false,
                     message: { ok: true, text: '' }
@@ -233,8 +267,10 @@
                     const urlError = new URLSearchParams(window.location.search).get('error');
                     if (urlError) {
                         this.gateTitle = '登录失败';
-                        this.gateText = '错误代码：' + urlError + '。请检查服务端配置后重试。';
+                        this.gateText = '错误代码：' + urlError +
+                            (ERROR_HINTS[urlError] ? '。' + ERROR_HINTS[urlError] : '。请检查服务端配置后重试。');
                         this.gate = true;
+                        this.loopGuard = readAttempts().length >= LOGIN_GUARD_MAX;
                         window.history.replaceState({}, '', '/');
                         return;
                     }
@@ -242,14 +278,40 @@
                     const meResp = await fetch('/api/admin/me', { credentials: 'include' });
                     if (meResp.ok) {
                         this.me = (await meResp.json()).user;
-                    } else {
-                        if (meResp.status === 403) {
-                            this.gateTitle = '需要管理员权限';
-                            this.gateText = '当前账号不是管理员，请使用管理员账号登录后重试。';
+                        clearAttempts();
+                    } else if (meResp.status === 403) {
+                        this.gateTitle = '需要管理员权限';
+                        this.gateText = '当前账号不是管理员，请使用管理员账号登录后重试。';
+                        this.gate = true;
+                        return;
+                    } else if (meResp.status === 502) {
+                        // SSO 故障：绝不能跳登录页，否则会形成无限跳转
+                        const data = await meResp.json().catch(() => ({}));
+                        this.gateTitle = 'SSO 暂时不可用';
+                        this.gateText = (data.error_description || '无法连接 AzureKiln SSO 校验登录态。') +
+                            ' 请确认 SSO 服务已启动、SSO_BASE_URL 配置正确后刷新重试。';
+                        this.gate = true;
+                        return;
+                    } else if (meResp.status === 401) {
+                        const attempts = readAttempts();
+                        if (attempts.length >= LOGIN_GUARD_MAX) {
+                            this.gateTitle = '登录跳转已暂停';
+                            this.gateText = '检测到登录反复失败并来回跳转，已自动停止以避免死循环。' +
+                                ' 常见原因：ADMIN_CLIENT_SECRET 未配置或与 SSO 不一致、COOKIE_SECURE=true 但站点非 HTTPS、' +
+                                'SSO 未注册该回调地址。请检查后点击下方按钮重试。';
                             this.gate = true;
+                            this.loopGuard = true;
+                            window.history.replaceState({}, '', '/');
                             return;
                         }
+                        attempts.push(Date.now());
+                        try { sessionStorage.setItem(LOGIN_GUARD_KEY, JSON.stringify(attempts)); } catch (error) { /* 忽略 */ }
                         window.location.href = '/oauth/login';
+                        return;
+                    } else {
+                        this.gateTitle = '后台暂时不可用';
+                        this.gateText = '服务返回 HTTP ' + meResp.status + '，请稍后刷新重试。';
+                        this.gate = true;
                         return;
                     }
                     const data = await (await fetch('/api/content')).json();
@@ -261,6 +323,11 @@
                 }
             },
             methods: {
+                retryLogin() {
+                    clearAttempts();
+                    this.loopGuard = false;
+                    window.location.href = '/oauth/login';
+                },
                 addItem(key) {
                     const blank = {};
                     for (const field of this.defs[key].fields) {

@@ -19,9 +19,28 @@ app.use(cors({
 
 const ADMIN_CLIENT_ID = process.env.ADMIN_CLIENT_ID || 'azurekiln-admin';
 const ADMIN_CLIENT_SECRET = process.env.ADMIN_CLIENT_SECRET || '';
-const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || 'http://localhost:' + PORT).replace(/\/+$/, '');
+const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+const COOKIE_SECURE = String(process.env.COOKIE_SECURE || '').toLowerCase() === 'true';
 
 app.set('trust proxy', 1);
+
+/**
+ * 回调地址基准 URL。
+ * 优先用 PUBLIC_BASE_URL；未配置时按当前请求推导（反代后依赖 trust proxy 读取 X-Forwarded-*）。
+ * 这样可避免 PUBLIC_BASE_URL 与 SSO 注册的 redirect_uri 不一致导致 invalid_redirect_uri。
+ */
+function resolveBaseUrl(req) {
+  if (PUBLIC_BASE_URL) return PUBLIC_BASE_URL;
+  const proto = req.get('x-forwarded-proto') || req.protocol;
+  return `${proto}://${req.get('host')}`;
+}
+
+/** 回调跳转一律禁止缓存，否则浏览器可能复用旧的 302 造成来回跳 */
+function redirectNoStore(res, location) {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.set('Pragma', 'no-cache');
+  res.redirect(location);
+}
 
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 if (!process.env.SESSION_SECRET) {
@@ -34,7 +53,7 @@ app.use(require('express-session')({
   resave: false,
   saveUninitialized: false,
   cookie: {
-    secure: String(process.env.COOKIE_SECURE || '').toLowerCase() === 'true',
+    secure: COOKIE_SECURE,
     httpOnly: true,
     sameSite: 'lax',
     maxAge: 24 * 60 * 60 * 1000
@@ -188,8 +207,11 @@ app.get('/api/admin/debug', async (req, res) => {
     config: {
       SSO_BASE_URL,
       PUBLIC_BASE_URL,
+      resolvedBaseUrl: resolveBaseUrl(req),
+      callbackUrl: `${resolveBaseUrl(req)}/oauth/callback`,
       ADMIN_CLIENT_ID,
       hasClientSecret: Boolean(ADMIN_CLIENT_SECRET),
+      cookieSecure: COOKIE_SECURE,
       trustProxy: app.get('trust proxy'),
       protocol: req.protocol,
       secure: req.secure
@@ -239,7 +261,7 @@ app.get('/oauth/login', (req, res) => {
   for (const [key, ts] of oauthStates) {
     if (Date.now() - ts > 10 * 60 * 1000) oauthStates.delete(key);
   }
-  const callbackUrl = `${PUBLIC_BASE_URL}/oauth/callback`;
+  const callbackUrl = `${resolveBaseUrl(req)}/oauth/callback`;
   const params = new URLSearchParams({
     client_id: ADMIN_CLIENT_ID,
     redirect_uri: callbackUrl,
@@ -247,32 +269,46 @@ app.get('/oauth/login', (req, res) => {
     state,
     response_type: 'code'
   });
-  res.redirect(`${SSO_BASE_URL}/oauth2/authorize?${params}`);
+  redirectNoStore(res, `${SSO_BASE_URL}/oauth2/authorize?${params}`);
 });
 
 app.get('/oauth/callback', async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+
     const state = String(req.query.state || '');
     const code = String(req.query.code || '');
     const errParam = String(req.query.error || '');
 
     if (errParam) {
-      console.error('[OAuth callback] SSO returned error:', errParam, req.query.error_description);
-      return res.redirect(`/?error=${encodeURIComponent(errParam)}`);
+      console.error('[OAuth callback] SSO 返回错误:', errParam, req.query.error_description);
+      return redirectNoStore(res, `/?error=${encodeURIComponent(errParam)}`);
     }
 
     if (!state || !oauthStates.has(state)) {
-      console.error('[OAuth callback] Invalid state:', state);
-      return res.redirect('/?error=invalid_state');
+      console.error('[OAuth callback] state 校验失败:', state);
+      return redirectNoStore(res, '/?error=invalid_state');
     }
     if (!code) {
-      console.error('[OAuth callback] Missing code');
-      return res.redirect('/?error=missing_code');
+      console.error('[OAuth callback] 缺少 code');
+      return redirectNoStore(res, '/?error=missing_code');
     }
     oauthStates.delete(state);
 
-    const callbackUrl = `${PUBLIC_BASE_URL}/oauth/callback`;
-    console.log('[OAuth callback] Exchanging code, redirect_uri:', callbackUrl, 'client_id:', ADMIN_CLIENT_ID);
+    // 提前拦截「Cookie 永远写不进去」的配置错误：这是死循环最常见的原因
+    if (COOKIE_SECURE && !req.secure) {
+      console.error('[OAuth callback] COOKIE_SECURE=true 但当前请求不是 HTTPS。');
+      console.error('  浏览器会丢弃 admin.sid，登录成功后仍无会话，页面将在 admin 与 SSO 之间无限跳转。');
+      console.error('  修复：为站点启用 HTTPS，或去掉 COOKIE_SECURE（HTTP 环境必须为 false）。');
+      return redirectNoStore(res, '/?error=insecure_cookie_config');
+    }
+
+    const callbackUrl = `${resolveBaseUrl(req)}/oauth/callback`;
+    console.log('[OAuth callback] 交换令牌，redirect_uri:', callbackUrl, 'client_id:', ADMIN_CLIENT_ID);
+
+    if (!ADMIN_CLIENT_SECRET) {
+      console.error('[OAuth callback] ADMIN_CLIENT_SECRET 未配置，SSO 会拒绝客户端认证（invalid_client）。');
+    }
 
     const tokenResp = await fetch(`${SSO_BASE_URL}/oauth2/token`, {
       method: 'POST',
@@ -288,24 +324,36 @@ app.get('/oauth/callback', async (req, res, next) => {
 
     if (!tokenResp.ok) {
       const errText = await tokenResp.text().catch(() => '');
-      console.error('[OAuth callback] Token exchange failed:', tokenResp.status, errText);
-      return res.redirect('/?error=token_exchange_failed');
+      console.error('[OAuth callback] 令牌交换失败:', tokenResp.status, errText);
+      const reason = tokenResp.status === 401 ? 'invalid_client_credentials' : 'token_exchange_failed';
+      return redirectNoStore(res, `/?error=${reason}`);
     }
 
     const tokens = await tokenResp.json();
-    console.log('[OAuth callback] Token exchange OK, scopes:', tokens.scope);
+    if (!tokens.access_token) {
+      console.error('[OAuth callback] 令牌响应缺少 access_token');
+      return redirectNoStore(res, '/?error=missing_access_token');
+    }
+    console.log('[OAuth callback] 令牌交换成功，scope:', tokens.scope);
 
     req.session.accessToken = tokens.access_token;
     req.session.save((saveErr) => {
       if (saveErr) {
-        console.error('[OAuth callback] Session save failed:', saveErr);
-        return res.redirect('/?error=session_save_failed');
+        console.error('[OAuth callback] session 保存失败:', saveErr);
+        return redirectNoStore(res, '/?error=session_save_failed');
       }
-      res.redirect('/');
+      redirectNoStore(res, '/');
     });
   } catch (error) {
     next(error);
   }
+});
+
+// 管理端：清掉本地会话后回到登录页（用于循环保护后的手动重试）
+app.get('/oauth/logout', (req, res) => {
+  req.session.destroy(() => {
+    redirectNoStore(res, '/');
+  });
 });
 
 app.use(express.static(path.join(__dirname, 'public')));
@@ -322,8 +370,18 @@ async function main() {
   const pool = await initDatabase();
   content = new Content(pool);
   app.listen(PORT, () => {
-    console.log(`✅ AzureKiln Admin 已启动: ${process.env.PUBLIC_BASE_URL || 'http://localhost:' + PORT}`);
+    console.log(`✅ AzureKiln Admin 已启动: ${PUBLIC_BASE_URL || 'http://localhost:' + PORT}`);
     console.log(`   管理面板: /   内容 API: /api/content   SSO: ${SSO_BASE_URL}`);
+    console.log(`   回调地址: ${PUBLIC_BASE_URL ? PUBLIC_BASE_URL : '<按请求推导>'}/oauth/callback`);
+
+    if (!ADMIN_CLIENT_SECRET) {
+      console.warn('⚠️  ADMIN_CLIENT_SECRET 未配置：令牌交换会返回 invalid_client，将无法登录后台。');
+      console.warn('   请在 .env 中填写 SSO 注册该客户端时生成的密钥（或先执行 npm run register-client）。');
+    }
+    if (COOKIE_SECURE) {
+      console.warn('⚠️  COOKIE_SECURE=true：只有 HTTPS 请求才能写入 admin.sid。');
+      console.warn('   HTTP 环境下必须改为 false，否则登录后会立刻掉线并在 admin 与 SSO 之间无限跳转。');
+    }
   });
 }
 

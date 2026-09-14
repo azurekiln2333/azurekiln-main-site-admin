@@ -36,9 +36,37 @@ $env:DB_DRIVER="memory"; npm start
 
 ## 管理员鉴权
 
-后台不单独存储账号：浏览器携带 AzureKiln OAuth2（默认 `http://localhost:3146`，生产为 SSO 域名）的会话 Cookie
-访问本服务时，后端将其转发给 SSO 的 `GET /api/me` 校验，且要求 `role === admin`。
-生产部署时请将 `SSO_BASE_URL` 配置为 SSO 服务的公网地址。
+后台不单独存储账号，走 AzureKiln OAuth2 的**授权码模式**：
+
+1. 浏览器访问 `/`，前端调用 `/api/admin/me`；未登录返回 401，前端跳转 `/oauth/login`；
+2. `/oauth/login` 携带 `client_id` / `redirect_uri` / `state` 跳转 SSO 的 `/oauth2/authorize`；
+3. SSO 已登录则直接带 `code` 回调 `/oauth/callback`，未登录则先展示 SSO 登录页；
+4. 后台用 `code` 向 SSO `/oauth2/token` 换取 `access_token`，存入本地 session（`admin.sid`）；
+5. 之后每次 `/api/admin/me` 都用该 token 调 SSO `/oauth2/userinfo` 校验，并要求管理员角色。
+
+回调地址默认为 `PUBLIC_BASE_URL` + `/oauth/callback`；未配置 `PUBLIC_BASE_URL` 时按请求推导，
+因此该地址必须与 SSO 客户端注册的 `redirectUris` 完全一致。
+
+状态码约定（前端据此决定是否跳登录）：
+
+| 状态码 | 含义 | 前端行为 |
+| --- | --- | --- |
+| `401` | 本地无令牌，或令牌已失效被 SSO 拒绝 | 跳转 `/oauth/login` |
+| `403` | 已登录但不是管理员 | 展示权限提示，不跳转 |
+| `502` | SSO 不可达或校验异常 | 展示错误提示，**不跳转**（避免死循环） |
+
+### 登录死循环排查
+
+若出现「登录后仍进不去后台、页面在 admin 与 SSO 之间来回跳」，按顺序检查：
+
+1. `ADMIN_CLIENT_SECRET` 是否为空或与 SSO 不一致 —— 表现为回调后 `?error=invalid_client_credentials`；
+2. `COOKIE_SECURE=true` 但站点是 HTTP —— 浏览器丢弃 `admin.sid`，后台会直接以
+   `?error=insecure_cookie_config` 中断；
+3. SSO 中该客户端是否注册了完全一致的回调地址（含协议与端口）；
+4. SSO 用户 `role` 是否为 `admin`。
+
+前端内置跳转保护：20 秒内自动跳转超过 2 次即停止并提示，需手动点击「重新尝试登录」。
+`GET /oauth/logout` 可清掉本地会话后重新开始。
 
 ## API
 
