@@ -79,7 +79,9 @@ async function resolveSsoUser(req) {
       name: info.name || '',
       avatar: info.picture || '',
       role: info.role || 'user',
-      isAdmin: info.isAdmin === true || String(info.role || '').toLowerCase() === 'admin'
+      isAdmin: info.isAdmin === true || String(info.role || '').toLowerCase() === 'admin',
+      // SSO 只在客户端请求了 roles scope 时才下发角色声明；缺失说明客户端 scope 没配对
+      hasRoleClaim: info.role !== undefined || info.isAdmin !== undefined
     }
   };
 }
@@ -107,7 +109,12 @@ async function requireAdmin(req, res, next) {
   }
 
   if (!isAdminUser(result.user)) {
-    res.status(403).json({ error: 'forbidden', error_description: '仅管理员可访问' });
+    res.status(403).json({
+      error: 'forbidden',
+      error_description: result.user.hasRoleClaim
+        ? '仅管理员可访问'
+        : '令牌中没有角色信息：请在 SSO 的客户端配置里为 azurekiln-admin 加上 roles scope，然后重新登录'
+    });
     return;
   }
 

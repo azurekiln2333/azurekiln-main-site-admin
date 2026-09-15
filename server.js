@@ -280,7 +280,8 @@ app.get('/oauth/login', (req, res) => {
   const params = new URLSearchParams({
     client_id: ADMIN_CLIENT_ID,
     redirect_uri: callbackUrl,
-    scope: 'openid profile',
+    // roles 是自定义 scope：SSO 只在客户端显式请求时才会在 userinfo / id_token 里下发 role、isAdmin
+    scope: 'openid profile roles',
     state,
     response_type: 'code',
     code_challenge: codeChallenge,

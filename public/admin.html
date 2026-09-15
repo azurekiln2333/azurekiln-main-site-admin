@@ -162,6 +162,7 @@
             token_exchange_failed: '授权码换取令牌失败，请查看 admin 服务端日志。',
             pkce_verifier_invalid: 'PKCE 校验失败：授权码与 code_verifier 不匹配，通常是服务重启导致 state 丢失，请重试。',
             invalid_redirect_uri: '回调地址与 SSO 注册值不一致，请核对 PUBLIC_BASE_URL。',
+            invalid_scope: 'SSO 拒绝了 roles scope：请在 SSO 的客户端配置里给 azurekiln-admin 加上 roles，然后重新登录。',
             insecure_cookie_config: 'COOKIE_SECURE=true 但站点不是 HTTPS，会话 Cookie 被浏览器丢弃，请改为 false 或启用 HTTPS。',
             invalid_state: 'state 校验失败，可能是服务重启导致，请重试。',
             missing_code: 'SSO 未返回授权码，请重试。',
@@ -281,8 +282,9 @@
                         this.me = (await meResp.json()).user;
                         clearAttempts();
                     } else if (meResp.status === 403) {
+                        const data = await meResp.json().catch(() => ({}));
                         this.gateTitle = '需要管理员权限';
-                        this.gateText = '当前账号不是管理员，请使用管理员账号登录后重试。';
+                        this.gateText = data.error_description || '当前账号不是管理员，请使用管理员账号登录后重试。';
                         this.gate = true;
                         return;
                     } else if (meResp.status === 502) {
