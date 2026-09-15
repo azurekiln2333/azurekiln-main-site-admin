@@ -39,10 +39,21 @@ $env:DB_DRIVER="memory"; npm start
 后台不单独存储账号，走 AzureKiln OAuth2 的**授权码模式**：
 
 1. 浏览器访问 `/`，前端调用 `/api/admin/me`；未登录返回 401，前端跳转 `/oauth/login`；
-2. `/oauth/login` 携带 `client_id` / `redirect_uri` / `state` 跳转 SSO 的 `/oauth2/authorize`；
+2. `/oauth/login` 生成 `state` 与 PKCE 的 `code_verifier` / `code_challenge`，
+   携带 `client_id` / `redirect_uri` / `state` / `code_challenge` / `code_challenge_method=S256` 跳转 SSO 的 `/oauth2/authorize`；
 3. SSO 已登录则直接带 `code` 回调 `/oauth/callback`，未登录则先展示 SSO 登录页；
-4. 后台用 `code` 向 SSO `/oauth2/token` 换取 `access_token`，存入本地 session（`admin.sid`）；
+4. 后台用 `code` + `code_verifier` 向 SSO `/oauth2/token` 换取 `access_token`，存入本地 session（`admin.sid`）；
 5. 之后每次 `/api/admin/me` 都用该 token 调 SSO `/oauth2/userinfo` 校验，并要求管理员角色。
+
+### PKCE
+
+SSO 强制要求 PKCE（`code_challenge_method=S256`），不带会被授权端点以 `invalid_request` 拒绝，
+令牌交换也会因 `code_verifier` 校验失败返回 `invalid_grant`。实现要点：
+
+- `code_verifier` 为 `crypto.randomBytes(32).toString('base64url')`（43 字符），
+  `code_challenge` 为其 sha256 的 base64url；
+- `code_verifier` 与 `state` 一起存在服务端内存中，回调时取出参与令牌交换。
+  因此**服务重启会丢失未完成的登录**，表现为 `invalid_state` 或 PKCE 校验失败，重新点一次登录即可。
 
 回调地址默认为 `PUBLIC_BASE_URL` + `/oauth/callback`；未配置 `PUBLIC_BASE_URL` 时按请求推导，
 因此该地址必须与 SSO 客户端注册的 `redirectUris` 完全一致。

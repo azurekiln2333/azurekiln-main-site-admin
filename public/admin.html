@@ -160,6 +160,7 @@
         const ERROR_HINTS = {
             invalid_client_credentials: 'SSO 拒绝客户端认证，请核对 ADMIN_CLIENT_ID / ADMIN_CLIENT_SECRET。',
             token_exchange_failed: '授权码换取令牌失败，请查看 admin 服务端日志。',
+            pkce_verifier_invalid: 'PKCE 校验失败：授权码与 code_verifier 不匹配，通常是服务重启导致 state 丢失，请重试。',
             invalid_redirect_uri: '回调地址与 SSO 注册值不一致，请核对 PUBLIC_BASE_URL。',
             insecure_cookie_config: 'COOKIE_SECURE=true 但站点不是 HTTPS，会话 Cookie 被浏览器丢弃，请改为 false 或启用 HTTPS。',
             invalid_state: 'state 校验失败，可能是服务重启导致，请重试。',

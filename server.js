@@ -42,6 +42,19 @@ function redirectNoStore(res, location) {
   res.redirect(location);
 }
 
+/**
+ * PKCE（RFC 7636）。
+ * AzureKiln SSO 强制要求 code_challenge_method=S256，且 code_challenge 必须是
+ * sha256(code_verifier) 的 base64url（43 字符）；缺任一项授权请求会被
+ * invalid_request 拒绝，令牌交换也会因 code_verifier 校验失败返回 invalid_grant。
+ */
+function createPkcePair() {
+  // 32 字节随机数的 base64url 恰好 43 字符，同时满足 verifier(43-128) 与 challenge(43) 的长度要求
+  const codeVerifier = crypto.randomBytes(32).toString('base64url');
+  const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+  return { codeVerifier, codeChallenge };
+}
+
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 if (!process.env.SESSION_SECRET) {
   console.warn('[session] SESSION_SECRET not set in env, using a random one. Sessions will be lost on restart.');
@@ -253,13 +266,15 @@ app.put('/api/admin/content/:key', requireAdmin, async (req, res, next) => {
   }
 });
 
+// state -> { createdAt, codeVerifier }：code_verifier 必须跨重定向保存到令牌交换那一步
 const oauthStates = new Map();
 
 app.get('/oauth/login', (req, res) => {
   const state = crypto.randomBytes(24).toString('hex');
-  oauthStates.set(state, Date.now());
-  for (const [key, ts] of oauthStates) {
-    if (Date.now() - ts > 10 * 60 * 1000) oauthStates.delete(key);
+  const { codeVerifier, codeChallenge } = createPkcePair();
+  oauthStates.set(state, { createdAt: Date.now(), codeVerifier });
+  for (const [key, entry] of oauthStates) {
+    if (Date.now() - entry.createdAt > 10 * 60 * 1000) oauthStates.delete(key);
   }
   const callbackUrl = `${resolveBaseUrl(req)}/oauth/callback`;
   const params = new URLSearchParams({
@@ -267,7 +282,9 @@ app.get('/oauth/login', (req, res) => {
     redirect_uri: callbackUrl,
     scope: 'openid profile',
     state,
-    response_type: 'code'
+    response_type: 'code',
+    code_challenge: codeChallenge,
+    code_challenge_method: 'S256'
   });
   redirectNoStore(res, `${SSO_BASE_URL}/oauth2/authorize?${params}`);
 });
@@ -285,7 +302,8 @@ app.get('/oauth/callback', async (req, res, next) => {
       return redirectNoStore(res, `/?error=${encodeURIComponent(errParam)}`);
     }
 
-    if (!state || !oauthStates.has(state)) {
+    const stateEntry = state ? oauthStates.get(state) : null;
+    if (!stateEntry) {
       console.error('[OAuth callback] state 校验失败:', state);
       return redirectNoStore(res, '/?error=invalid_state');
     }
@@ -318,14 +336,24 @@ app.get('/oauth/callback', async (req, res, next) => {
         code,
         redirect_uri: callbackUrl,
         client_id: ADMIN_CLIENT_ID,
-        client_secret: ADMIN_CLIENT_SECRET
+        client_secret: ADMIN_CLIENT_SECRET,
+        code_verifier: stateEntry.codeVerifier
       })
     });
 
     if (!tokenResp.ok) {
-      const errText = await tokenResp.text().catch(() => '');
+      const errBody = await tokenResp.json().catch(() => null);
+      const errText = errBody ? JSON.stringify(errBody) : '';
       console.error('[OAuth callback] 令牌交换失败:', tokenResp.status, errText);
-      const reason = tokenResp.status === 401 ? 'invalid_client_credentials' : 'token_exchange_failed';
+
+      let reason = 'token_exchange_failed';
+      if (tokenResp.status === 401) {
+        reason = 'invalid_client_credentials';
+      } else if (errBody && errBody.error_key === 'oauth.pkce.verifier_invalid') {
+        reason = 'pkce_verifier_invalid';
+      } else if (errBody && errBody.error_key === 'auth.request.invalid_redirect_uri') {
+        reason = 'invalid_redirect_uri';
+      }
       return redirectNoStore(res, `/?error=${reason}`);
     }
 
