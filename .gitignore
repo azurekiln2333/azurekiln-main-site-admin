@@ -5,3 +5,34 @@ npm-debug.log*
 *.zip
 .DS_Store
 Thumbs.db
+
+# Build artifacts & caches
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Project-local agent skills, hooks, and platform configs (mounted globally via azurekiln-agent-dotfiles)
+.agent/
+.agents/
+.claude/
+.codebuddy/
+.codex/
+.cursor/
+.devin/
+.dsh/
+.gemini/
+.kilocode/
+.kiro/
+.omp/
+.opencode/
+.pi/
+.qoder/
+.trae/
+.zcode/
+.github/agents/
+.github/copilot/
+.github/hooks/
+.github/prompts/
+.github/skills/
+
